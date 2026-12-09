@@ -1,0 +1,44 @@
+{
+  "name": "ipqc-cli",
+  "version": "0.1.0",
+  "description": "Zero-dependency CLI & Claude Code SessionStart hook to inspect terminal egress IP purity, split-routing, and Claude/ChatGPT/Gemini reachability. Powered by ipqc.cc.",
+  "type": "module",
+  "bin": {
+    "ipqc": "./bin/ipqc.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "scripts/",
+    "examples/",
+    "README.md",
+    "README.en.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "keywords": [
+    "ipqc",
+    "ip-purity",
+    "ip-reputation",
+    "claude-code",
+    "claude-code-hook",
+    "anthropic",
+    "network-diagnostics",
+    "cli"
+  ],
+  "author": "bozhouDev",
+  "license": "MIT",
+  "homepage": "https://ipqc.cc/claude",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bozhouDev/ipqc-cli.git"
+  },
+  "bugs": {
+    "url": "https://github.com/bozhouDev/ipqc-cli/issues"
+  }
+}
