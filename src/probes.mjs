@@ -4,6 +4,14 @@ export const CLI_VERSION = '0.1.0';
 export const USER_AGENT = `ipqc-cli/${CLI_VERSION}`;
 export const DEFAULT_BASE_URL = 'https://ipqc.cc';
 export const DEFAULT_TIMEOUT_MS = 5000;
+export const LINK_TOKEN_RE = /^[a-z0-9]{6,16}$/;
+
+export function normalizeLinkToken(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (!LINK_TOKEN_RE.test(trimmed)) return null;
+  return trimmed;
+}
 
 export function parseCloudflareTrace(text) {
   if (!text || typeof text !== 'string') {
@@ -369,4 +377,160 @@ export async function runEgressScan(options = {}) {
     await writeCacheEntry(cacheKey, scan, options.cacheOptions);
   }
   return scan;
+}
+
+export async function linkCliSession(rawToken, options = {}) {
+  const token = normalizeLinkToken(rawToken);
+  if (!token) {
+    return {
+      ok: false,
+      mode: 'link',
+      status: 'invalid_token',
+      token: typeof rawToken === 'string' ? rawToken.trim() : '',
+      error: '无效的联动令牌：令牌应为 6-16 位字母或数字，请前往 https://ipqc.cc/cli 复制最新令牌。',
+    };
+  }
+
+  const baseUrl = (options.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '');
+  const reportUrl = `${baseUrl}/api/cli-text?t=${encodeURIComponent(token)}`;
+  const sessionUrl = `${baseUrl}/api/cli-session?t=${encodeURIComponent(token)}`;
+
+  try {
+    const reportRes = await fetchWithTimeout(reportUrl, {
+      ...options,
+      headers: { Accept: 'text/plain' },
+    });
+    if (!reportRes.ok) {
+      return {
+        ok: false,
+        mode: 'link',
+        status: 'http_error',
+        httpStatus: reportRes.status,
+        token,
+        error: `上报终端出口失败（HTTP ${reportRes.status}），请稍后重试。`,
+      };
+    }
+    await reportRes.text().catch(() => '');
+  } catch (err) {
+    const isTimeout = err?.name === 'AbortError';
+    return {
+      ok: false,
+      mode: 'link',
+      status: isTimeout ? 'timeout' : 'network_error',
+      httpStatus: 0,
+      token,
+      error: isTimeout
+        ? '上报终端出口超时（请检查网络连接后重试）。'
+        : `上报终端出口失败：${err?.message || '网络异常'}`,
+    };
+  }
+
+  try {
+    const sessionRes = await fetchWithTimeout(sessionUrl, {
+      ...options,
+      headers: { Accept: 'application/json' },
+    });
+    const data = await sessionRes.json().catch(() => null);
+
+    if (sessionRes.status === 404) {
+      return {
+        ok: false,
+        mode: 'link',
+        status: 'expired',
+        httpStatus: 404,
+        token,
+        error: '联动令牌不存在或已过期（令牌有效期 2 分钟），请前往 https://ipqc.cc/cli 重新生成后重试。',
+      };
+    }
+    if (sessionRes.status === 400) {
+      return {
+        ok: false,
+        mode: 'link',
+        status: 'invalid_token',
+        httpStatus: 400,
+        token,
+        error: data?.error || '无效的联动令牌，请前往 https://ipqc.cc/cli 重新复制。',
+      };
+    }
+    if (!sessionRes.ok || !data) {
+      return {
+        ok: false,
+        mode: 'link',
+        status: 'http_error',
+        httpStatus: sessionRes.status,
+        token,
+        error: data?.error || `查询联动结果失败（HTTP ${sessionRes.status}）。`,
+      };
+    }
+
+    if (data.status === 'expired') {
+      return {
+        ok: false,
+        mode: 'link',
+        status: 'expired',
+        httpStatus: sessionRes.status,
+        token,
+        session: data,
+        error: '联动令牌已过期（有效期 2 分钟），请前往 https://ipqc.cc/cli 重新生成。',
+      };
+    }
+
+    if (data.status !== 'matched') {
+      return {
+        ok: false,
+        mode: 'link',
+        status: data.status || 'waiting',
+        httpStatus: sessionRes.status,
+        token,
+        session: data,
+        error: '终端出口尚未完成写入，请稍后重试或前往 https://ipqc.cc/cli 刷新令牌。',
+      };
+    }
+
+    const sameEgress =
+      typeof data.isSameEgress === 'boolean'
+        ? data.isSameEgress
+        : data.browserIp && data.cliIp
+          ? data.browserIp === data.cliIp
+          : null;
+
+    return {
+      ok: true,
+      mode: 'link',
+      status: 'matched',
+      token: data.token || token,
+      checkedAt: new Date().toISOString(),
+      sameEgress,
+      session: {
+        token: data.token || token,
+        status: data.status,
+        createdAt: data.createdAt || null,
+        expiresAt: data.expiresAt || null,
+        browserIp: data.browserIp || null,
+        browserCountry: data.browserCountry || null,
+        cliIp: data.cliIp || null,
+        cliCountry: data.cliCountry || null,
+        cliAsn: data.cliAsn || null,
+        cliScore:
+          typeof data.cliScore === 'number' && Number.isFinite(data.cliScore)
+            ? data.cliScore
+            : null,
+        cliIpType: data.cliIpType || null,
+        cliHitAt: data.cliHitAt || null,
+        isSameEgress: sameEgress,
+      },
+    };
+  } catch (err) {
+    const isTimeout = err?.name === 'AbortError';
+    return {
+      ok: false,
+      mode: 'link',
+      status: isTimeout ? 'timeout' : 'network_error',
+      httpStatus: 0,
+      token,
+      error: isTimeout
+        ? '获取联动结果超时（终端出口可能已上报，请切回 https://ipqc.cc/cli 查看）。'
+        : `获取联动结果失败：${err?.message || '网络异常'}`,
+    };
+  }
 }

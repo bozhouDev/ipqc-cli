@@ -45,14 +45,19 @@ if [ -n "$TARGET_IP" ]; then
 fi
 
 SCORE=$(printf "%s" "$REPORT_JSON" | sed -n 's/.*"value"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)
+if [ -n "$SCORE" ]; then
+  SCORE_STR="${SCORE}/100"
+else
+  SCORE_STR="N/A"
+fi
 ASN=$(printf "%s" "$REPORT_JSON" | sed -n 's/.*"asn"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)
 COUNTRY=$(printf "%s" "$REPORT_JSON" | sed -n 's/.*"countryCode"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
 
-printf "ipqc-curl | egress=%s | claude_trace=%s (%s) | score=%s/100 | AS%s (%s) | anthropic_http=%s\n" \
+printf "ipqc-curl | egress=%s | claude_trace=%s (%s) | score=%s | AS%s (%s) | anthropic_http=%s\n" \
   "$(mask_ip "$WHOAMI_IP")" \
   "$(mask_ip "$CLAUDE_IP")" \
   "${CLAUDE_COLO:-?}" \
-  "${SCORE:-N/A}" \
+  "$SCORE_STR" \
   "${ASN:-?}" \
   "${COUNTRY:-?}" \
   "$ANTHROPIC_CODE"

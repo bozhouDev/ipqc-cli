@@ -2,14 +2,23 @@ import net from 'node:net';
 import {
   formatHookLine,
   formatJsonReport,
+  formatLinkJsonReport,
+  formatLinkMarkdownReport,
+  formatLinkTextReport,
   formatMarkdownReport,
   formatTextReport,
 } from './format.mjs';
 import { evaluateClaudeGuard } from './guard.mjs';
-import { CLI_VERSION, runEgressScan, runTargetIpScan } from './probes.mjs';
+import {
+  CLI_VERSION,
+  linkCliSession,
+  normalizeLinkToken,
+  runEgressScan,
+  runTargetIpScan,
+} from './probes.mjs';
 
 export const HELP_TEXT = `ipqc-cli v${CLI_VERSION} — Terminal egress IP purity & Claude Code guard CLI
-Powered by https://ipqc.cc/claude
+Powered by https://ipqc.cc/claude & https://ipqc.cc/
 
 Usage:
   ipqc                     Check current terminal egress IP & AI endpoints
@@ -17,12 +26,15 @@ Usage:
   ipqc claude              Claude / Anthropic deep egress & split-routing check
   ipqc hook                Compact 1-line check for Claude Code SessionStart hook
   ipqc <ip>                Inspect a specific IPv4 or IPv6 address (e.g. 1.1.1.1)
+  ipqc --link <token>      Report terminal egress IP to https://ipqc.cc/cli for Web vs. CLI comparison
 
 Options:
-  --md                     Output Markdown table card (great for issues / forums)
+  --link <token>           Pair current terminal egress with https://ipqc.cc/cli (6-16 char token)
+  --md                     Output Markdown table card (Chinese by default; great for NodeSeek / linux.do / issues)
   --json                   Output structured JSON
-  --mask                   Mask IP addresses (e.g. 198.51.x.x)
-  --strict                 Exit with code 2 on hard Claude risk signals (403/Tor/DROP/low score)
+  --mask                   Mask IP addresses & PTR hostnames (e.g. 198.51.x.x)
+  --lang <zh|en>           Output language for Markdown / link / score labels (default: zh)
+  --strict                 Exit with code 2 on hard Claude risk signals (403/Tor/DROP/low score) or --link mismatch
   --block-on-unsupported   Alias of --strict
   --min-score <0-100>      Minimum purity score threshold used with --strict
   --no-cache               Skip reading/writing local cache (~/.cache/ipqc-cli/cache.json)
@@ -40,6 +52,8 @@ export function parseArgs(argv) {
   const opts = {
     command: null,
     targetIp: null,
+    linkToken: null,
+    lang: 'zh',
     md: false,
     json: false,
     mask: false,
@@ -78,6 +92,28 @@ export function parseArgs(argv) {
       opts.refresh = true;
     } else if (arg === '--offline') {
       opts.offline = true;
+    } else if (arg === '--link' || arg.startsWith('--link=')) {
+      const hasEq = arg.includes('=');
+      const nextVal = hasEq ? arg.slice(arg.indexOf('=') + 1) : argv[i + 1];
+      if (!hasEq && (nextVal === undefined || nextVal.startsWith('-'))) {
+        opts.error = '缺少联动令牌：请使用 ipqc --link <token>（从 https://ipqc.cc/cli 复制 6-16 位字母或数字令牌）';
+        return opts;
+      }
+      if (!hasEq) i += 1;
+      const normalized = normalizeLinkToken(nextVal);
+      if (!normalized) {
+        opts.error = `无效的联动令牌 "${nextVal ?? ''}"：令牌应为 6-16 位字母或数字，请前往 https://ipqc.cc/cli 复制最新令牌`;
+        return opts;
+      }
+      opts.linkToken = normalized;
+    } else if (arg === '--lang' || arg.startsWith('--lang=')) {
+      const rawVal = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : argv[++i];
+      const lower = typeof rawVal === 'string' ? rawVal.trim().toLowerCase() : '';
+      if (lower !== 'zh' && lower !== 'en') {
+        opts.error = `Invalid --lang value: ${rawVal ?? '(missing)'} (expected zh or en)`;
+        return opts;
+      }
+      opts.lang = lower;
     } else if (arg === '--min-score' || arg.startsWith('--min-score=')) {
       const rawVal = arg.includes('=') ? arg.split('=', 2)[1] : argv[++i];
       const num = Number(rawVal);
@@ -100,6 +136,15 @@ export function parseArgs(argv) {
   }
 
   const sub = positionals[0];
+  if (opts.linkToken) {
+    if (sub && sub !== 'check' && sub !== 'claude' && sub !== 'link') {
+      opts.error = '--link 仅用于上报当前终端出口 IP，不能与指定 IP 或其他子命令同时使用';
+      return opts;
+    }
+    opts.command = 'link';
+    return opts;
+  }
+
   if (!sub || sub === 'check') {
     opts.command = 'check';
   } else if (sub === 'claude' || sub === 'hook') {
@@ -131,6 +176,36 @@ export async function runCli(argv, deps = {}) {
     return 1;
   }
 
+  if (opts.command === 'link') {
+    const result = await (deps.linkCliSession || linkCliSession)(opts.linkToken, {
+      fetchImpl: deps.fetchImpl,
+      baseUrl: deps.baseUrl,
+      timeoutMs: deps.timeoutMs,
+    });
+
+    const formatOpts = { mask: opts.mask, lang: opts.lang, color: deps.color };
+    let rendered;
+    if (opts.json) {
+      rendered = formatLinkJsonReport(result, formatOpts);
+    } else if (opts.md) {
+      rendered = formatLinkMarkdownReport(result, formatOpts);
+    } else {
+      rendered = formatLinkTextReport(result, formatOpts);
+    }
+
+    if (!result.ok) {
+      if (opts.json) {
+        stdout.write(`${rendered}\n`);
+      } else {
+        stderr.write(`${rendered}\n`);
+      }
+      return 1;
+    }
+
+    stdout.write(`${rendered}\n`);
+    return opts.strict && result.sameEgress === false ? 2 : 0;
+  }
+
   const probeOptions = {
     mode: opts.command,
     noCache: opts.noCache,
@@ -153,15 +228,16 @@ export async function runCli(argv, deps = {}) {
     minScore: opts.minScore,
   });
 
+  const formatOpts = { mask: opts.mask, lang: opts.lang, color: deps.color };
   let rendered;
   if (opts.json) {
-    rendered = formatJsonReport(scan, guard, { mask: opts.mask });
+    rendered = formatJsonReport(scan, guard, formatOpts);
   } else if (opts.md) {
-    rendered = formatMarkdownReport(scan, guard, { mask: opts.mask });
+    rendered = formatMarkdownReport(scan, guard, formatOpts);
   } else if (opts.command === 'hook') {
-    rendered = formatHookLine(scan, guard, { mask: opts.mask });
+    rendered = formatHookLine(scan, guard, formatOpts);
   } else {
-    rendered = formatTextReport(scan, guard, { mask: opts.mask, color: deps.color });
+    rendered = formatTextReport(scan, guard, formatOpts);
   }
 
   if (guard.blocked && opts.command === 'hook') {

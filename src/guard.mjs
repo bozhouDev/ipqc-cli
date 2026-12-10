@@ -1,3 +1,31 @@
+function isBackboneTransitReport(report) {
+  if (!report) return false;
+  if (report.ipType === 'backbone_transit') return true;
+  if (report.ipTypeReasonCode === 'backbone_transit') return true;
+  if (report.networkType === 'backbone_transit') return true;
+  if (
+    Array.isArray(report.score?.breakdown) &&
+    report.score.breakdown.some((item) => item?.id === 'backbone_transit')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isIspUnverifiedReport(report) {
+  if (!report) return false;
+  if (report.ipType === 'isp_unverified') return true;
+  if (report.ipTypeReasonCode === 'isp_unverified') return true;
+  if (report.networkType === 'isp_unverified') return true;
+  if (
+    Array.isArray(report.score?.breakdown) &&
+    report.score.breakdown.some((item) => item?.id === 'isp_unverified')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function evaluateClaudeGuard(scan, options = {}) {
   const strict = Boolean(options.strict || options.blockOnUnsupported);
   const minScore =
@@ -7,7 +35,16 @@ export function evaluateClaudeGuard(scan, options = {}) {
 
   const report = scan?.claudeReport || scan?.report || null;
   const flags = report?.flags || {};
-  const scoreValue = typeof report?.score?.value === 'number' ? report.score.value : null;
+  const scoreValue =
+    typeof report?.score?.value === 'number' && Number.isFinite(report.score.value)
+      ? report.score.value
+      : null;
+  const isPrivateOrBogon = Boolean(report?.isPrivate || flags.isBogon);
+  const isInsufficientScore = Boolean(
+    report && !isPrivateOrBogon && (report.score?.insufficientEvidence || scoreValue === null)
+  );
+  const isBackboneTransit = isBackboneTransitReport(report);
+  const isIspUnverified = isIspUnverifiedReport(report);
 
   const reasons = [];
   const warnings = [];
@@ -37,7 +74,19 @@ export function evaluateClaudeGuard(scan, options = {}) {
     warnings.push(`Blacklist feed hit present (DNSBL=${dnsblHits}, IPsum=${ipsumHits})`);
   }
 
-  if (minScore !== null && scoreValue !== null && scoreValue < minScore) {
+  if (isPrivateOrBogon) {
+    if (minScore !== null) {
+      reasons.push(`Private/reserved IP has no public purity score (--min-score ${minScore} required)`);
+    } else {
+      warnings.push('Private or reserved IP address; public purity score is not applicable');
+    }
+  } else if (isInsufficientScore) {
+    if (minScore !== null) {
+      reasons.push(`Purity score unavailable (insufficient evidence) while --min-score ${minScore} is required`);
+    } else {
+      warnings.push('Purity score unavailable (insufficient evidence); treat egress cautiously');
+    }
+  } else if (minScore !== null && scoreValue !== null && scoreValue < minScore) {
     reasons.push(`Purity score ${scoreValue} is below --min-score ${minScore}`);
   } else if (scoreValue !== null && scoreValue < 60) {
     warnings.push(`Low purity score (${scoreValue}/100)`);
@@ -48,6 +97,12 @@ export function evaluateClaudeGuard(scan, options = {}) {
   }
   if (flags.isDatacenter) {
     warnings.push('Datacenter / cloud ASN detected');
+  }
+  if (isBackboneTransit) {
+    warnings.push('Backbone / transit ASN detected (non-residential wholesale network)');
+  }
+  if (isIspUnverified) {
+    warnings.push('ISP network without verified residential access evidence (isp_unverified)');
   }
   if (flags.isVpn || flags.isProxy || flags.isRelay || flags.isBotProxy) {
     warnings.push('Proxy / VPN / Relay signal present');
