@@ -23,13 +23,14 @@ Powered by https://ipqc.cc/claude & https://ipqc.cc/
 Usage:
   ipqc                     Check current terminal egress IP & AI endpoints
   ipqc check               Alias of default egress check
-  ipqc claude              Claude / Anthropic deep egress & split-routing check
+  ipqc claude              12-item Claude Code terminal environment checkup
+  ipqc doctor              Alias of ipqc claude (12-item terminal checkup)
   ipqc hook                Compact 1-line check for Claude Code SessionStart hook
   ipqc <ip>                Inspect a specific IPv4 or IPv6 address (e.g. 1.1.1.1)
-  ipqc --link <token>      Report terminal egress IP to https://ipqc.cc/cli for Web vs. CLI comparison
+  ipqc --link <token>      Deep sync (exit, TUN, IPv6, proxy env vars, NO_PROXY) with ipqc.cc/claude & ipqc.cc/cli
 
 Options:
-  --link <token>           Pair current terminal egress with https://ipqc.cc/cli (6-16 char token)
+  --link <token>           Deep sync terminal checkup with ipqc.cc/claude & ipqc.cc/cli (6-16 char token)
   --md                     Output Markdown table card (Chinese by default; great for NodeSeek / linux.do / issues)
   --json                   Output structured JSON
   --mask                   Mask IP addresses & PTR hostnames (e.g. 198.51.x.x)
@@ -137,7 +138,7 @@ export function parseArgs(argv) {
 
   const sub = positionals[0];
   if (opts.linkToken) {
-    if (sub && sub !== 'check' && sub !== 'claude' && sub !== 'link') {
+    if (sub && sub !== 'check' && sub !== 'claude' && sub !== 'doctor' && sub !== 'link') {
       opts.error = '--link 仅用于上报当前终端出口 IP，不能与指定 IP 或其他子命令同时使用';
       return opts;
     }
@@ -147,7 +148,7 @@ export function parseArgs(argv) {
 
   if (!sub || sub === 'check') {
     opts.command = 'check';
-  } else if (sub === 'claude' || sub === 'hook') {
+  } else if (sub === 'claude' || sub === 'doctor' || sub === 'hook') {
     opts.command = sub;
   } else if (net.isIP(sub) !== 0) {
     opts.command = 'ip';
@@ -181,6 +182,7 @@ export async function runCli(argv, deps = {}) {
       fetchImpl: deps.fetchImpl,
       baseUrl: deps.baseUrl,
       timeoutMs: deps.timeoutMs,
+      ...(deps.env ? { env: deps.env } : {}),
     });
 
     const formatOpts = { mask: opts.mask, lang: opts.lang, color: deps.color };
@@ -207,7 +209,7 @@ export async function runCli(argv, deps = {}) {
   }
 
   const probeOptions = {
-    mode: opts.command,
+    mode: opts.command === 'doctor' ? 'doctor' : opts.command === 'claude' ? 'claude' : opts.command,
     noCache: opts.noCache,
     refresh: opts.refresh,
     offline: opts.offline,
@@ -215,6 +217,7 @@ export async function runCli(argv, deps = {}) {
     baseUrl: deps.baseUrl,
     timeoutMs: deps.timeoutMs,
     cacheOptions: deps.cacheOptions,
+    ...(deps.env ? { env: deps.env } : {}),
   };
 
   const scan =

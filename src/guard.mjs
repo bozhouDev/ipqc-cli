@@ -111,6 +111,37 @@ export function evaluateClaudeGuard(scan, options = {}) {
     warnings.push(`ipqc.cc lookup unavailable (${scan.reportError})`);
   }
 
+  const localEnv = scan?.deep?.localEnv;
+  if (localEnv?.baseUrlStatus === 'custom') {
+    warnings.push('Custom ANTHROPIC_BASE_URL set; API traffic routes via non-official endpoint');
+  }
+  if (localEnv?.hasProxyEnv && localEnv?.noProxyHasLocalhost === false) {
+    warnings.push('NO_PROXY misses localhost/127.0.0.1 (OAuth loopback callbacks may route via proxy)');
+  }
+
+  const doctorItems = Array.isArray(scan?.doctor?.items) ? scan.doctor.items : [];
+  const findDoctorItem = (id) => doctorItems.find((item) => item?.id === id);
+  const domainParity = findDoctorItem('domain_parity');
+  if (
+    domainParity &&
+    (domainParity.status === 'warn' || domainParity.status === 'fail') &&
+    !scan?.splitRouting?.detected
+  ) {
+    warnings.push('Anthropic domain parity warning: endpoints resolved via differing exits or partial failure');
+  }
+  const tunTakeover = findDoctorItem('tun_takeover');
+  if (tunTakeover && (tunTakeover.status === 'warn' || tunTakeover.status === 'fail')) {
+    warnings.push('Env-only proxy or routing split detected: direct baseline differs from API exit');
+  }
+  const ipv6Stack = findDoctorItem('ipv6_stack');
+  if (ipv6Stack && (ipv6Stack.status === 'warn' || ipv6Stack.status === 'fail')) {
+    warnings.push('Terminal IPv6 egress differs in country or carries risk signals');
+  }
+  const timezoneClock = findDoctorItem('timezone_clock');
+  if (timezoneClock && (timezoneClock.status === 'warn' || timezoneClock.status === 'fail')) {
+    warnings.push('System clock skew exceeds 120s relative to server time');
+  }
+
   const blocked = strict && reasons.length > 0;
   const level = reasons.length > 0 ? (strict ? 'block' : 'risk') : warnings.length > 0 ? 'warn' : 'pass';
 

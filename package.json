@@ -1,7 +1,7 @@
 {
   "name": "ipqc-cli",
-  "version": "0.1.0",
-  "description": "Claude IP check & IP purity CLI + Claude Code SessionStart hook: inspect terminal egress IP, browser-vs-CLI split-routing, residential vs datacenter ASN, and 9 DNSBL blacklists. Powered by ipqc.cc.",
+  "version": "0.2.0",
+  "description": "Claude IP check, 12-item Claude Code terminal doctor & IP purity CLI + SessionStart hook: inspect terminal egress IP, RDAP Dual-ISP, TUN vs env proxy, IPv6, NO_PROXY, and 9 DNSBL blacklists. Powered by ipqc.cc.",
   "type": "module",
   "bin": {
     "ipqc": "./bin/ipqc.mjs"
@@ -25,12 +25,17 @@
     "ipqc",
     "claude-ip-check",
     "claude-code-ip-check",
+    "claude-code-doctor",
+    "claude-doctor",
     "ip-purity",
     "ip-purity-check",
     "ip-fraud-score",
     "ip-reputation",
     "residential-ip",
+    "dual-isp",
     "split-routing",
+    "no-proxy",
+    "ipv6-leak",
     "dnsbl",
     "claude-code",
     "claude-code-hook",

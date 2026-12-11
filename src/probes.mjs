@@ -1,6 +1,15 @@
+import net from 'node:net';
 import { makeCacheKey, readCacheEntry, writeCacheEntry } from './cache.mjs';
+import { buildClaudeDoctorReport } from './doctor.mjs';
+import {
+  assertSafeDirectProbeUrl,
+  createEnvAwareFetch,
+  inspectLocalClaudeEnv,
+  probeDirectNoProxyWhoami,
+  probeIpv6Whoami,
+} from './net-env.mjs';
 
-export const CLI_VERSION = '0.1.0';
+export const CLI_VERSION = '0.2.0';
 export const USER_AGENT = `ipqc-cli/${CLI_VERSION}`;
 export const DEFAULT_BASE_URL = 'https://ipqc.cc';
 export const DEFAULT_TIMEOUT_MS = 5000;
@@ -42,7 +51,7 @@ export function parseCloudflareTrace(text) {
 }
 
 async function fetchWithTimeout(url, options = {}) {
-  const fetchImpl = options.fetchImpl || globalThis.fetch;
+  const fetchImpl = options.fetchImpl || createEnvAwareFetch(options);
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const headers = {
     'User-Agent': USER_AGENT,
@@ -53,8 +62,9 @@ async function fetchWithTimeout(url, options = {}) {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetchImpl(url, {
-      method: 'GET',
+      method: options.method || 'GET',
       headers,
+      ...(options.body !== undefined ? { body: options.body } : {}),
       signal: controller.signal,
     });
   } finally {
@@ -63,7 +73,7 @@ async function fetchWithTimeout(url, options = {}) {
 }
 
 export async function fetchIpqcWhoami(options = {}) {
-  const baseUrl = options.baseUrl || DEFAULT_BASE_URL;
+  const baseUrl = (options.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '');
   try {
     const res = await fetchWithTimeout(`${baseUrl}/api/whoami`, {
       ...options,
@@ -88,7 +98,7 @@ export async function fetchIpqcWhoami(options = {}) {
 }
 
 export async function fetchIpqcReport(ip, options = {}) {
-  const baseUrl = options.baseUrl || DEFAULT_BASE_URL;
+  const baseUrl = (options.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '');
   const params = new URLSearchParams();
   if (ip) params.set('ip', ip);
   if (options.offline) params.set('offline', '1');
@@ -141,8 +151,36 @@ export async function fetchTraceProbe(url, options = {}) {
   }
 }
 
+function classify403Snippet(rawText) {
+  const snippet = typeof rawText === 'string' ? rawText.slice(0, 4096) : '';
+  let errorType = null;
+  let hintTarget = snippet;
+
+  try {
+    const parsed = JSON.parse(snippet);
+    if (parsed && typeof parsed === 'object') {
+      if (typeof parsed.error?.type === 'string' && parsed.error.type.trim()) {
+        errorType = parsed.error.type.trim().slice(0, 64);
+      } else if (typeof parsed.type === 'string' && parsed.type.trim()) {
+        errorType = parsed.type.trim().slice(0, 64);
+      }
+      hintTarget = `${parsed.error?.type || ''} ${parsed.error?.message || ''}`;
+    }
+  } catch {
+    // Ignore non-JSON body; inspect bounded snippet only for classification.
+  }
+
+  const isRegionBlockHint =
+    /(?:region|country|territory|unsupported|unavailable|forbidden|location|access_denied|not_available)/i.test(
+      hintTarget
+    );
+
+  return { errorType, isRegionBlockHint };
+}
+
 export async function probeAnthropicModels(options = {}) {
   const url = 'https://api.anthropic.com/v1/models';
+  const startedAt = Date.now();
   try {
     const res = await fetchWithTimeout(url, {
       ...options,
@@ -151,14 +189,48 @@ export async function probeAnthropicModels(options = {}) {
         Accept: 'application/json',
       },
     });
+    const latencyMs = Math.max(0, Date.now() - startedAt);
+    const dateHeader = res.headers?.get?.('date') || null;
+
     if (res.status === 403) {
-      return { ok: true, reachable: false, blocked: true, status: 403, verdict: 'blocked_403', url };
+      const bodyText = await res.text().catch(() => '');
+      const { errorType, isRegionBlockHint } = classify403Snippet(bodyText);
+      return {
+        ok: true,
+        reachable: false,
+        blocked: true,
+        status: 403,
+        verdict: 'blocked_403',
+        url,
+        latencyMs,
+        dateHeader,
+        errorType,
+        isRegionBlockHint,
+      };
     }
     if (res.status === 401 || res.status === 200) {
-      return { ok: true, reachable: true, blocked: false, status: res.status, verdict: 'reachable', url };
+      return {
+        ok: true,
+        reachable: true,
+        blocked: false,
+        status: res.status,
+        verdict: 'reachable',
+        url,
+        latencyMs,
+        dateHeader,
+      };
     }
     if (res.status === 429) {
-      return { ok: true, reachable: true, blocked: false, status: 429, verdict: 'rate_limited', url };
+      return {
+        ok: true,
+        reachable: true,
+        blocked: false,
+        status: 429,
+        verdict: 'rate_limited',
+        url,
+        latencyMs,
+        dateHeader,
+      };
     }
     return {
       ok: res.status < 500,
@@ -167,6 +239,8 @@ export async function probeAnthropicModels(options = {}) {
       status: res.status,
       verdict: `http_${res.status}`,
       url,
+      latencyMs,
+      dateHeader,
     };
   } catch (err) {
     return {
@@ -177,6 +251,46 @@ export async function probeAnthropicModels(options = {}) {
       verdict: 'unreachable',
       error: err?.name === 'AbortError' ? 'Request timed out' : err?.message || 'Network error',
       url,
+      latencyMs: Math.max(0, Date.now() - startedAt),
+      dateHeader: null,
+    };
+  }
+}
+
+export async function fetchClaudeServiceStatus(options = {}) {
+  const baseUrl = (options.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '');
+  const timeoutMs = Math.min(options.timeoutMs ?? 4000, 4000);
+  try {
+    const res = await fetchWithTimeout(`${baseUrl}/api/claude-status`, {
+      ...options,
+      timeoutMs,
+      headers: { Accept: 'application/json' },
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      return {
+        ok: false,
+        indicator: null,
+        description: null,
+        status: res.status,
+        error: data?.error || `HTTP ${res.status}`,
+      };
+    }
+    const ok = Boolean(data?.ok);
+    return {
+      ok,
+      indicator: typeof data?.indicator === 'string' && data.indicator ? data.indicator : null,
+      description: typeof data?.description === 'string' && data.description ? data.description : null,
+      status: res.status,
+      ...(ok ? {} : { error: data?.error || 'Status unavailable' }),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      indicator: null,
+      description: null,
+      status: 0,
+      error: err?.name === 'AbortError' ? 'Request timed out' : err?.message || 'Network error',
     };
   }
 }
@@ -255,6 +369,84 @@ function buildSplitRouting(defaultIp, claudeIp) {
   };
 }
 
+function isPublicIpv6(ip) {
+  if (!ip || net.isIP(ip) !== 6) return false;
+  const lower = ip.trim().toLowerCase();
+  if (lower === '::' || lower === '::1') return false;
+  if (/^(?:fe[89ab][0-9a-f]:|fc[0-9a-f]{2}:|fd[0-9a-f]{2}:|ff[0-9a-f]{2}:)/i.test(lower)) {
+    return false;
+  }
+  return true;
+}
+
+function computeClockSkewSec(whoami, anthropic, options = {}) {
+  const candidates = [whoami?.timestamp, anthropic?.dateHeader];
+  let serverMs = null;
+  for (const raw of candidates) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) {
+      serverMs = parsed;
+      break;
+    }
+  }
+  if (serverMs === null) return null;
+  const nowMs =
+    typeof options.nowMs === 'function'
+      ? options.nowMs()
+      : typeof options.nowMs === 'number'
+        ? options.nowMs
+        : Date.now();
+  const skew = Math.round((nowMs - serverMs) / 1000);
+  return skew === 0 ? 0 : skew;
+}
+
+async function safeProbeDirectNoProxy(baseUrl, options) {
+  const targetUrl = `${baseUrl}/api/whoami?f=ip`;
+  try {
+    assertSafeDirectProbeUrl(targetUrl, options);
+    return await probeDirectNoProxyWhoami(baseUrl, {
+      ...options,
+      userAgent: USER_AGENT,
+    });
+  } catch (err) {
+    if (/Anthropic|Claude/i.test(err?.message || '')) {
+      throw err;
+    }
+    return {
+      ok: false,
+      skipped: Boolean(options.fetchImpl),
+      ip: null,
+      latencyMs: null,
+      error: err?.message || 'Direct probe skipped',
+    };
+  }
+}
+
+async function fetchIpqcReportCached(ip, options = {}) {
+  const useCache = !options.noCache && !options.refresh;
+  const cacheKey = ip
+    ? makeCacheKey({
+        mode: 'ip-report',
+        targetIp: ip,
+        offline: Boolean(options.offline),
+      })
+    : null;
+
+  if (useCache && cacheKey) {
+    const cached = await readCacheEntry(cacheKey, options.cacheOptions);
+    if (cached && cached.data?.ok && cached.data?.data) {
+      return { ...cached.data, cacheHit: true };
+    }
+  }
+
+  const res = await fetchIpqcReport(ip, options);
+  if (res.ok && cacheKey && !options.noCache) {
+    await writeCacheEntry(cacheKey, res, options.cacheOptions);
+  }
+  return res;
+}
+
 export async function runTargetIpScan(targetIp, options = {}) {
   const useCache = !options.noCache && !options.refresh;
   const cacheKey = makeCacheKey({
@@ -293,9 +485,115 @@ export async function runTargetIpScan(targetIp, options = {}) {
   return scan;
 }
 
+async function runClaudeDoctorScan(mode, options = {}) {
+  const baseUrl = (options.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '');
+  const localEnv = inspectLocalClaudeEnv(options.env || process.env);
+
+  const [
+    anthropicApiTrace,
+    claudeTrace,
+    claudeConsoleTrace,
+    claudePlatformTrace,
+    whoami,
+    anthropic,
+    claudeStatus,
+    directNoProxy,
+    ipv6Probe,
+  ] = await Promise.all([
+    fetchTraceProbe('https://api.anthropic.com/cdn-cgi/trace', options),
+    fetchTraceProbe('https://claude.ai/cdn-cgi/trace', options),
+    fetchTraceProbe('https://console.anthropic.com/cdn-cgi/trace', options),
+    fetchTraceProbe('https://platform.claude.com/cdn-cgi/trace', options),
+    fetchIpqcWhoami(options),
+    probeAnthropicModels(options),
+    fetchClaudeServiceStatus(options),
+    safeProbeDirectNoProxy(baseUrl, options),
+    probeIpv6Whoami(baseUrl, { ...options, userAgent: USER_AGENT }),
+  ]);
+
+  const defaultIp = whoami.ok ? whoami.ip : null;
+  const claudeIp = claudeTrace.ok ? claudeTrace.ip : null;
+  const anthropicApiIp = anthropicApiTrace.ok ? anthropicApiTrace.ip : null;
+  const primaryExitIp = anthropicApiIp || claudeIp || defaultIp || null;
+
+  const shouldFetchPrimaryClaudeReport = Boolean(
+    primaryExitIp && defaultIp && primaryExitIp !== defaultIp
+  );
+  const shouldFetchIpv6Report = Boolean(
+    ipv6Probe?.ok &&
+      ipv6Probe.hasIpv6 &&
+      isPublicIpv6(ipv6Probe.ip) &&
+      ipv6Probe.ip !== defaultIp &&
+      ipv6Probe.ip !== primaryExitIp
+  );
+
+  const [reportRes, claudeReportRes, ipv6ReportRes] = await Promise.all([
+    defaultIp
+      ? fetchIpqcReportCached(defaultIp, options)
+      : primaryExitIp
+        ? fetchIpqcReportCached(primaryExitIp, options)
+        : fetchIpqcReport('', options),
+    shouldFetchPrimaryClaudeReport
+      ? fetchIpqcReportCached(primaryExitIp, options)
+      : Promise.resolve(null),
+    shouldFetchIpv6Report
+      ? fetchIpqcReportCached(ipv6Probe.ip, { ...options, offline: true })
+      : Promise.resolve(null),
+  ]);
+
+  const report = reportRes.ok ? reportRes.data : null;
+  const resolvedDefaultIp = defaultIp || report?.ip || null;
+  const compareClaudeIp =
+    primaryExitIp && resolvedDefaultIp && primaryExitIp !== resolvedDefaultIp
+      ? primaryExitIp
+      : claudeIp || anthropicApiIp;
+  const finalSplitRouting = buildSplitRouting(resolvedDefaultIp, compareClaudeIp);
+  const clockSkewSec = computeClockSkewSec(whoami, anthropic, options);
+
+  const scan = {
+    mode,
+    checkedAt: new Date().toISOString(),
+    targetIp: resolvedDefaultIp,
+    cacheHit: false,
+    whoami: whoami.ok ? whoami : null,
+    whoamiError: whoami.ok ? null : whoami.error,
+    reportOk: reportRes.ok,
+    reportError: reportRes.ok ? null : reportRes.error,
+    reportStatus: reportRes.status,
+    report,
+    claudeReport: claudeReportRes && claudeReportRes.ok ? claudeReportRes.data : null,
+    claudeReportError: claudeReportRes && !claudeReportRes.ok ? claudeReportRes.error : null,
+    splitRouting: finalSplitRouting,
+    traces: {
+      claude: claudeTrace,
+      anthropicApi: anthropicApiTrace,
+      claudeConsole: claudeConsoleTrace,
+      claudePlatform: claudePlatformTrace,
+    },
+    probes: {
+      anthropic,
+      claudeStatus,
+    },
+    deep: {
+      localEnv,
+      directNoProxy,
+      ipv6Probe,
+      ipv6Report: ipv6ReportRes && ipv6ReportRes.ok ? ipv6ReportRes.data : null,
+      clockSkewSec,
+    },
+  };
+
+  scan.doctor = buildClaudeDoctorReport(scan, options);
+  return scan;
+}
+
 export async function runEgressScan(options = {}) {
   const mode = options.mode || 'check';
-  const includeAllAi = mode === 'check' || mode === 'claude';
+  if (mode === 'claude' || mode === 'doctor') {
+    return runClaudeDoctorScan(mode, options);
+  }
+
+  const includeAllAi = mode === 'check';
   const useCache = !options.noCache && !options.refresh;
 
   const [whoami, claudeTrace] = await Promise.all([
@@ -379,6 +677,62 @@ export async function runEgressScan(options = {}) {
   return scan;
 }
 
+export async function collectCliDeepPayload(options = {}) {
+  const baseUrl = (options.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '');
+  const probeTimeout = Math.min(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, 3500);
+  const probeOpts = { ...options, timeoutMs: probeTimeout };
+  const localEnv = inspectLocalClaudeEnv(options.env || process.env);
+
+  const [anthropicApiTrace, directNoProxy, ipv6Probe] = await Promise.all([
+    fetchTraceProbe('https://api.anthropic.com/cdn-cgi/trace', probeOpts),
+    safeProbeDirectNoProxy(baseUrl, probeOpts),
+    probeIpv6Whoami(baseUrl, { ...probeOpts, userAgent: USER_AGENT }),
+  ]);
+
+  let a;
+  if (anthropicApiTrace?.ok && anthropicApiTrace.ip && net.isIP(anthropicApiTrace.ip) !== 0) {
+    const parts = [`ip=${anthropicApiTrace.ip}`];
+    if (anthropicApiTrace.loc) parts.push(`loc=${anthropicApiTrace.loc}`);
+    if (anthropicApiTrace.colo) parts.push(`colo=${anthropicApiTrace.colo}`);
+    a = parts.join('&');
+  }
+
+  const b =
+    directNoProxy?.ok && directNoProxy.ip && net.isIP(directNoProxy.ip) !== 0
+      ? directNoProxy.ip
+      : undefined;
+  const c =
+    ipv6Probe?.hasIpv6 && ipv6Probe.ip && net.isIP(ipv6Probe.ip) === 6
+      ? ipv6Probe.ip
+      : 'none';
+  const d = localEnv.proxyEnvNames.join(',');
+  const e1 =
+    localEnv.noProxyHasLocalhost === null
+      ? undefined
+      : localEnv.noProxyHasLocalhost
+        ? '1'
+        : '0';
+  const e2 = localEnv.baseUrlIsOfficial ? '1' : '0';
+
+  const payload = {
+    ...(a !== undefined ? { a } : {}),
+    ...(b !== undefined ? { b } : {}),
+    c,
+    d,
+    ...(e1 !== undefined ? { e1 } : {}),
+    e2,
+  };
+
+  return {
+    ...payload,
+    payload,
+    localEnv,
+    anthropicApiTrace,
+    directNoProxy,
+    ipv6Probe,
+  };
+}
+
 export async function linkCliSession(rawToken, options = {}) {
   const token = normalizeLinkToken(rawToken);
   if (!token) {
@@ -392,6 +746,109 @@ export async function linkCliSession(rawToken, options = {}) {
   }
 
   const baseUrl = (options.baseUrl || DEFAULT_BASE_URL).replace(/\/+$/, '');
+  const collected =
+    options.deep === false
+      ? {
+          payload: {},
+          localEnv: inspectLocalClaudeEnv(options.env || process.env),
+        }
+      : await collectCliDeepPayload(options);
+
+  const postUrl = `${baseUrl}/api/cli-session/${encodeURIComponent(token)}`;
+  try {
+    const postRes = await fetchWithTimeout(postUrl, {
+      ...options,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(collected.payload),
+    });
+    const postData = await postRes.json().catch(() => null);
+
+    if (postRes.ok && postData?.ok && postData?.session) {
+      const sess = postData.session;
+      const sameEgress =
+        typeof sess.isSameEgress === 'boolean'
+          ? sess.isSameEgress
+          : sess.browserIp && sess.cliIp
+            ? sess.browserIp === sess.cliIp
+            : null;
+      return {
+        ok: true,
+        mode: 'link',
+        deepLinked: true,
+        status: 'matched',
+        token: sess.token || token,
+        checkedAt: new Date().toISOString(),
+        sameEgress,
+        cliDeep: sess.cliDeep || null,
+        localEnv: collected.localEnv,
+        session: {
+          ...sess,
+          token: sess.token || token,
+          cliScore:
+            typeof sess.cliScore === 'number' && Number.isFinite(sess.cliScore)
+              ? sess.cliScore
+              : null,
+          isSameEgress: sameEgress,
+        },
+      };
+    }
+
+    if (
+      (postRes.status === 404 || postRes.status === 410 || postRes.status === 400) &&
+      typeof postData?.error === 'string' &&
+      postData.error.trim()
+    ) {
+      if (postRes.status === 400) {
+        return {
+          ok: false,
+          mode: 'link',
+          status: 'invalid_token',
+          httpStatus: 400,
+          token,
+          error: postData.error,
+        };
+      }
+      const errMsg = postData.error.includes('已过期')
+        ? postData.error
+        : `${postData.error}（已过期）`;
+      return {
+        ok: false,
+        mode: 'link',
+        status: 'expired',
+        httpStatus: postRes.status,
+        token,
+        error: errMsg,
+      };
+    }
+
+    if (postRes.status === 429 && typeof postData?.error === 'string') {
+      return {
+        ok: false,
+        mode: 'link',
+        status: 'http_error',
+        httpStatus: 429,
+        token,
+        error: postData.error,
+      };
+    }
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      return {
+        ok: false,
+        mode: 'link',
+        status: 'timeout',
+        httpStatus: 0,
+        token,
+        error: '上报终端出口超时（请检查网络连接后重试）。',
+      };
+    }
+    // Otherwise fall through cleanly to legacy GET /api/cli-text + GET /api/cli-session.
+  }
+
   const reportUrl = `${baseUrl}/api/cli-text?t=${encodeURIComponent(token)}`;
   const sessionUrl = `${baseUrl}/api/cli-session?t=${encodeURIComponent(token)}`;
 
@@ -497,10 +954,13 @@ export async function linkCliSession(rawToken, options = {}) {
     return {
       ok: true,
       mode: 'link',
+      deepLinked: false,
       status: 'matched',
       token: data.token || token,
       checkedAt: new Date().toISOString(),
       sameEgress,
+      cliDeep: data.cliDeep || null,
+      localEnv: collected.localEnv,
       session: {
         token: data.token || token,
         status: data.status,
@@ -518,6 +978,7 @@ export async function linkCliSession(rawToken, options = {}) {
         cliIpType: data.cliIpType || null,
         cliHitAt: data.cliHitAt || null,
         isSameEgress: sameEgress,
+        ...(data.cliDeep ? { cliDeep: data.cliDeep } : {}),
       },
     };
   } catch (err) {
