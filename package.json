@@ -1,7 +1,7 @@
 {
   "name": "ipqc-cli",
   "version": "0.1.0",
-  "description": "Zero-dependency CLI & Claude Code SessionStart hook to inspect terminal egress IP purity, split-routing, and Claude/ChatGPT/Gemini reachability. Powered by ipqc.cc.",
+  "description": "Claude IP check & IP purity CLI + Claude Code SessionStart hook: inspect terminal egress IP, browser-vs-CLI split-routing, residential vs datacenter ASN, and 9 DNSBL blacklists. Powered by ipqc.cc.",
   "type": "module",
   "bin": {
     "ipqc": "./bin/ipqc.mjs"
@@ -23,8 +23,15 @@
   },
   "keywords": [
     "ipqc",
+    "claude-ip-check",
+    "claude-code-ip-check",
     "ip-purity",
+    "ip-purity-check",
+    "ip-fraud-score",
     "ip-reputation",
+    "residential-ip",
+    "split-routing",
+    "dnsbl",
     "claude-code",
     "claude-code-hook",
     "anthropic",

@@ -1,9 +1,26 @@
-# ipqc-cli
+# ipqc-cli — Claude IP 检测 & Claude Code 终端出口风控 CLI
 
 [English](./README.en.md) · **简体中文**
 
-> 零依赖的终端出口 **IP 纯净度检测** CLI、**Claude IP 检测**脚本与 **Claude Code 终端出口核对**（`SessionStart` Hook）工具。  
-> 网页端可视化诊断与 9 维风控报告由 **[Claude IP 检测与 9 维环境风控排查（ipqc.cc/claude）](https://ipqc.cc/claude)** 与 **[IP 纯净度检测（ipqc.cc）](https://ipqc.cc/)** 提供支持。
+> 零依赖的 **Claude IP 检测**、终端出口 **IP 纯净度查询**与 **Claude Code 终端出口核对**（`SessionStart` Hook）CLI 工具（Claude IP Check & Terminal Egress CLI）。  
+> 网页端 9 维环境排查与多库风控报告由 **[Claude IP 检测与 9 维环境排查（ipqc.cc/claude）](https://ipqc.cc/claude)** 与 **[IP 纯净度检测（ipqc.cc）](https://ipqc.cc/)** 提供支持；配套开源 Agent Skill 见 **[ipqc-toolkit](https://github.com/bozhouDev/ipqc-toolkit)**。
+
+---
+
+## 在线网页检测 vs 终端命令行检测（为什么两个都要查？）
+
+在排查 Claude / Claude Code 或其他 AI CLI 工具的网络环境时，浏览器与命令行进程往往处于不同的网络路径，只查一端容易遗漏真实风险：
+
+| 对比维度 | 网页端 [`ipqc.cc/claude`](https://ipqc.cc/claude)（[EN](https://ipqc.cc/en/claude)） | 终端 `ipqc-cli` / `curl -s https://ipqc.cc`（EN：`curl -s https://ipqc.cc/en`） |
+| :--- | :--- | :--- |
+| **检测对象** | 浏览器当前页面会话与网页侧出口 | 终端 / Claude Code / Node / `curl` 实际进程出口 |
+| **环境与泄露排查** | **9 维浏览器环境检测**、**WebRTC 泄露**、**DNS 泄露**、**IPv6 泄露** | 无头 CLI 进程环境无浏览器 API，专注真实终端出站连接 |
+| **Anthropic 域名检查** | 检测 **4 个 Anthropic 相关域名**在浏览器侧的可达性与状态 | 实测 `claude.ai/cdn-cgi/trace` 与 `api.anthropic.com/v1/models` 响应码 |
+| **分流冲突排查** | 展示浏览器出口 IP 与 [ipqc.cc/cli](https://ipqc.cc/cli) 联动会话 | 自动比对 `ipqc.cc` 与 `claude.ai` 出口，并通过 `--link <token>` 核对**网页 vs 终端分流** |
+| **ASN 与黑名单** | IP 纯净度评分、住宅/机房/骨干网 ASN 分类、**9 家实时 DNSBL** + 离线库 | 复用同源 ASN 分类、PTR、**9 家 DNSBL 黑名单**与离线威胁库 |
+| **自动化集成** | 一键打开可视化报告与多库对照 | 原生 **Claude Code `SessionStart` Hook**，支持 `--strict` 返回退出码 `2` 阻断 |
+
+**结论**：先用网页端 [`ipqc.cc/claude`](https://ipqc.cc/claude) 排查 **WebRTC / DNS / IPv6 泄露**与 **9 维浏览器环境**，再用 `ipqc-cli`（或 `curl -s https://ipqc.cc`）核对 **终端进程真实出口**、**9 家 DNSBL** 与 **网页 vs 终端分流**，才能覆盖完整链路。
 
 ---
 
@@ -12,24 +29,28 @@
 在终端里使用 Claude Code、Codex CLI 或各类 AI 开发工具时，经常会遇到浏览器检测正常、终端实际请求却异常的落差：
 
 1. **网页端与终端出口不一致（Split Routing）**：浏览器能正常打开 `ipqc.cc` 或 `claude.ai`，但终端直连或环境变量走的是另一条出口，触发 HTTP `403` 或连接重置。通过 `ipqc --link <token>` 即可与 [网页 vs 终端出口对比页（ipqc.cc/cli）](https://ipqc.cc/cli) 一键联动核对。
-2. **肉眼只看“国家对不对”不够**：`claude.ai/cdn-cgi/trace` 返回了目标地区，并不代表该 IP 没有命中 Spamhaus DROP / DNSBL 黑名单，也不代表它不是纯骨干网（`backbone_transit`）、高频机房段或未确认家宽（`isp_unverified`）。
-3. **不想在终端装一堆臃肿依赖**：`ipqc-cli` 采用原生 Node.js >= 18 ESM 编写，**零第三方 npm 依赖**，开箱即用；无 Node 环境也提供纯 `curl` POSIX Shell 检测脚本。
+2. **肉眼只看“国家对不对”不够**：`claude.ai/cdn-cgi/trace` 返回了目标地区，并不代表该 IP 没有命中 Spamhaus DROP / 9 家 DNSBL 黑名单，也不代表它不是纯骨干网（`backbone_transit`）、高频机房段或未确认家宽（`isp_unverified`）。
+3. **不想在终端装一堆臃肿依赖**：`ipqc-cli` 采用原生 Node.js >= 18 ESM 编写，**零第三方 npm 依赖**，开箱即用；无 Node 环境也支持一行 `curl -s https://ipqc.cc` 或纯 `curl` POSIX Shell 检测脚本。
 
-相关网页端公开诊断工具：
-- [Claude IP 检测与 9 维环境风控排查](https://ipqc.cc/claude)
-- [IP 纯净度检测与多库对比首页](https://ipqc.cc/)
+相关网页端与配套工具：
+- [Claude IP 检测与 9 维环境风控排查（中文）](https://ipqc.cc/claude) · [English Audit (`ipqc.cc/en/claude`)](https://ipqc.cc/en/claude)
+- [IP 纯净度检测与泄露排查首页（中文）](https://ipqc.cc/) · [English (`ipqc.cc/en`)](https://ipqc.cc/en)
 - [网页 vs 终端出口联动对比](https://ipqc.cc/cli)
 - [公开评分规则与数据源说明](https://ipqc.cc/methodology)
+- [ipqc-toolkit（开源 Agent Skill：真住宅四关核验 + 纯净度 + 9 家 DNSBL）](https://github.com/bozhouDev/ipqc-toolkit)
 
 ---
 
 ## 快速开始
 
-需要 Node.js >= 18（无需安装任何第三方依赖）：
+需要 Node.js >= 18（无需安装任何第三方依赖）。当前可直接通过 GitHub 运行，待 npm 包发布后也可直接使用 `npx ipqc-cli`：
 
 ```bash
-# 1. 检测当前终端默认出口 IP 纯净度 + Claude / ChatGPT / Gemini 连通性
+# 1. 检测当前终端默认出口 IP 纯净度 + Claude / ChatGPT / Gemini 连通性（立即可用）
 npx -y github:bozhouDev/ipqc-cli
+
+# （npm 发布后等价命令）
+npx ipqc-cli
 
 # 2. Claude Code 终端出口核对：比对 whoami 与 claude.ai trace 分流并脱敏显示 IP
 npx -y github:bozhouDev/ipqc-cli claude --mask
@@ -44,11 +65,26 @@ npx -y github:bozhouDev/ipqc-cli claude --mask --md
 npx -y github:bozhouDev/ipqc-cli --link <token>
 ```
 
-如果没有安装 Node.js，也可以直接运行纯 Shell + `curl` 检测脚本：
+如果不方便运行 Node.js，也可以直接用 `curl` 查看当前终端出口纯净度报告，或运行纯 Shell 探测脚本：
 
 ```bash
+# 一行 curl 查看终端当前出口纯文本报告（中文 / 英文）
+curl -s https://ipqc.cc
+curl -s https://ipqc.cc/en
+
+# 纯 Shell + curl 全量探测（含 claude.ai trace 与 api.anthropic.com 状态码）
 curl -fsSL https://raw.githubusercontent.com/bozhouDev/ipqc-cli/main/scripts/ipqc-curl.sh | sh -s -- --mask
 ```
+
+---
+
+## 配套 Agent Skill：`ipqc-toolkit`
+
+如果你希望在 Claude Code、Codex、Cursor、Gemini 或 Antigravity 中直接用自然语言让 AI 帮你完成**真住宅 IP 四关核验（服务端第 1/4 关 + 本机直连五家 RIR RDAP 第 2/3 关）**、**IP 纯净度评分明细**与**9 家实时 DNSBL 分类查询**，可以配合使用配套开源 Skill 仓库：
+
+- **[bozhouDev/ipqc-toolkit](https://github.com/bozhouDev/ipqc-toolkit)**（零外部依赖 Agent Skill）
+- 安装：`npx skills@latest add bozhouDev/ipqc-toolkit -g`
+- 网页端参考：[ipqc.cc](https://ipqc.cc/) · [ipqc.cc/claude](https://ipqc.cc/claude) · [ipqc.cc/en/claude](https://ipqc.cc/en/claude)
 
 ---
 

@@ -1,9 +1,26 @@
-# ipqc-cli
+# ipqc-cli — Claude IP Check & Claude Code Terminal Egress CLI
 
 **English** · [简体中文](./README.md)
 
-> Zero-dependency CLI & Claude Code `SessionStart` hook to inspect terminal egress IP purity, detect split routing, pair with `ipqc.cc/cli`, and check Claude / ChatGPT / Gemini network reachability.  
-> Powered by **[ipqc.cc/claude — Claude IP & 9-Dimension Risk Check](https://ipqc.cc/claude)** and **[ipqc.cc — IP Purity Inspector](https://ipqc.cc/)**.
+> Zero-dependency CLI & Claude Code `SessionStart` hook to inspect terminal egress IP purity, detect browser-vs-CLI split routing, classify residential vs. datacenter ASNs, and check 9 DNSBL blacklists + Claude / ChatGPT / Gemini reachability.  
+> Powered by **[ipqc.cc/en/claude — Claude IP Check & 9-Dimension Environment Audit](https://ipqc.cc/en/claude)** and **[ipqc.cc/en — Free IP Purity, Residential vs. Datacenter & Leak Test](https://ipqc.cc/en)**. Companion Agent Skill: **[ipqc-toolkit](https://github.com/bozhouDev/ipqc-toolkit)**.
+
+---
+
+## Browser Web Check vs. Terminal CLI Check
+
+Browser dashboards and CLI processes like Claude Code often take different network egress paths. Checking both gives you the full picture:
+
+| Dimension | Browser Web ([`ipqc.cc/en/claude`](https://ipqc.cc/en/claude) & [`ipqc.cc/en`](https://ipqc.cc/en)) | Terminal CLI (`ipqc-cli` / `curl -s https://ipqc.cc/en`) |
+| :--- | :--- | :--- |
+| **What It Measures** | Active browser session & web-side egress IP | Actual terminal / Claude Code / Node / `curl` process egress IP |
+| **Environment & Leak Audit** | **9-dimension browser environment audit**, **WebRTC leak**, **DNS leak**, **IPv6 leak** | Focused on real headless CLI outbound connections (no browser APIs) |
+| **Anthropic Domain Probes** | Checks reachability across **4 Anthropic domains** from the browser | Probes `claude.ai/cdn-cgi/trace` and `api.anthropic.com/v1/models` HTTP status |
+| **Split-Routing Detection** | Displays browser egress & pairs with CLI via [`ipqc.cc/cli`](https://ipqc.cc/cli) | Compares `ipqc.cc` vs `claude.ai` egress and pairs browser vs. CLI via `--link <token>` |
+| **ASN & Blacklist Signals** | Purity score, residential vs. datacenter/backbone ASN, **9 live DNSBLs** + offline feeds | Same ASN classification, PTR/FCrDNS, **9 DNSBL blacklists**, and offline threat feeds |
+| **Automation** | Interactive visual report in browser | Native **Claude Code `SessionStart` Hook** with `--strict` exit code `2` guard |
+
+**Why check both?** Use [`ipqc.cc/en/claude`](https://ipqc.cc/en/claude) in your browser to catch **WebRTC / DNS / IPv6 leaks** and run the **9-dimension browser audit**, then run `ipqc-cli` (or `curl -s https://ipqc.cc/en`) in your terminal to verify that Claude Code is actually exiting on a clean, non-split-routed IP.
 
 ---
 
@@ -11,25 +28,29 @@
 
 Browser IP dashboards and terminal AI tools often see **different** egress traffic:
 
-1. **Browser vs. Terminal Split Routing**: Your browser passes `ipqc.cc`, yet terminal `curl` / Node / Claude Code hits a different exit IP and receives HTTP `403`. Use `ipqc --link <token>` to compare browser and terminal egress live on [ipqc.cc/cli](https://ipqc.cc/cli).
-2. **Country Code Alone Is Not Enough**: Seeing the target country in `claude.ai/cdn-cgi/trace` does not tell you whether the IP sits on a Spamhaus DROP / DNSBL / noisy `/24` block, a pure backbone transit ASN (`backbone_transit`), or an unverified ISP block (`isp_unverified`).
-3. **Zero Dependencies**: Written in pure Node.js >= 18 ESM with **zero npm dependencies**, plus a portable POSIX `sh` + `curl` fallback script.
+1. **Browser vs. Terminal Split Routing**: Your browser passes `ipqc.cc/en`, yet terminal `curl` / Node / Claude Code hits a different exit IP and receives HTTP `403`. Use `ipqc --link <token>` to compare browser and terminal egress live on [ipqc.cc/cli](https://ipqc.cc/cli).
+2. **Country Code Alone Is Not Enough**: Seeing the target country in `claude.ai/cdn-cgi/trace` does not tell you whether the IP sits on a Spamhaus DROP / 9-DNSBL / noisy `/24` block, a pure backbone transit ASN (`backbone_transit`), or an unverified ISP block (`isp_unverified`).
+3. **Zero Dependencies**: Written in pure Node.js >= 18 ESM with **zero npm dependencies**, plus instant `curl -s https://ipqc.cc/en` and a portable POSIX `sh` + `curl` fallback script.
 
-Related web diagnostics:
-- [Claude IP & 9-Dimension Environment Risk Check](https://ipqc.cc/claude)
-- [IP Purity Inspector](https://ipqc.cc/)
-- [Web vs. Terminal Egress Comparison](https://ipqc.cc/cli)
-- [Open Scoring Methodology & Data Sources](https://ipqc.cc/methodology)
+Related web diagnostics & companion repo:
+- [Claude IP Check & 9-Dimension Environment Audit (`ipqc.cc/en/claude`)](https://ipqc.cc/en/claude)
+- [Free IP Purity, Residential vs. Datacenter & Leak Test (`ipqc.cc/en`)](https://ipqc.cc/en)
+- [Web vs. Terminal Egress Comparison (`ipqc.cc/cli`)](https://ipqc.cc/cli)
+- [Open Scoring Methodology & Data Sources (`ipqc.cc/methodology`)](https://ipqc.cc/methodology)
+- [ipqc-toolkit — Zero-Dependency Agent Skill (4-Gate Residential Check + Purity + 9 DNSBLs)](https://github.com/bozhouDev/ipqc-toolkit)
 
 ---
 
 ## Quick Start
 
-Requires Node.js >= 18 (zero packages installed):
+Requires Node.js >= 18 (zero packages installed). Runs directly from GitHub today, or via `npx ipqc-cli` once published to npm:
 
 ```bash
-# 1. Inspect current terminal egress IP & AI endpoints
+# 1. Inspect current terminal egress IP & AI endpoints (works right now)
 npx -y github:bozhouDev/ipqc-cli
+
+# (After npm publish)
+npx ipqc-cli
 
 # 2. Claude-focused egress purity, split-routing detection, and masked output
 npx -y github:bozhouDev/ipqc-cli claude --mask
@@ -44,11 +65,26 @@ npx -y github:bozhouDev/ipqc-cli claude --mask --md --lang en
 npx -y github:bozhouDev/ipqc-cli --link <token>
 ```
 
-No Node.js installed? Run the zero-dependency `curl` fallback:
+No Node.js installed? Run a one-line `curl` report or the zero-dependency POSIX `sh` + `curl` script:
 
 ```bash
+# Instant plain-text terminal egress report (English / Chinese)
+curl -s https://ipqc.cc/en
+curl -s https://ipqc.cc
+
+# Full POSIX sh + curl probe (includes claude.ai trace & api.anthropic.com status)
 curl -fsSL https://raw.githubusercontent.com/bozhouDev/ipqc-cli/main/scripts/ipqc-curl.sh | sh -s -- --mask
 ```
+
+---
+
+## Companion Agent Skill: `ipqc-toolkit`
+
+Want your AI coding assistant (Claude Code, Codex, Cursor, Gemini, or Antigravity) to run **4-gate residential IP verification** (combining `ipqc.cc` server gates with local direct 5-RIR RDAP lookups), detailed purity breakdowns, and **9 live DNSBL checks** in natural language? Pair `ipqc-cli` with our zero-dependency Agent Skill:
+
+- **[bozhouDev/ipqc-toolkit](https://github.com/bozhouDev/ipqc-toolkit)**
+- Install: `npx skills@latest add bozhouDev/ipqc-toolkit -g`
+- Web counterparts: [ipqc.cc/en](https://ipqc.cc/en) · [ipqc.cc/en/claude](https://ipqc.cc/en/claude)
 
 ---
 
@@ -128,7 +164,7 @@ Cautionary network signals surface as `WARN` (never silently `PASS`, exit code `
 | `--lang <zh\|en>` | Language for Markdown cards, `--link` output, and score labels (default: `zh`) |
 | `--strict` | Exit with code `2` on hard risk signals (`--block-on-unsupported` alias) or `--link` mismatch |
 | `--min-score <0-100>` | Minimum purity score enforced when `--strict` is set |
-| `--no-cache` | Bypass `~/.cache/ipqc-cli/cache.json` (15-min TTL) |
+| `--no-cache` | Skip `~/.cache/ipqc-cli/cache.json` (15-min TTL) |
 | `--refresh` | Ask `ipqc.cc` for an upstream refresh (`?refresh=1`) |
 | `--offline` | Query `ipqc.cc` offline feeds only (`?offline=1`) |
 
@@ -139,7 +175,7 @@ Cautionary network signals surface as `WARN` (never silently `PASS`, exit code `
 - **Local 15-Minute Cache**: Cached in `~/.cache/ipqc-cli/cache.json` keyed by `(mode, targetIp, claudeIp, offline)`. If your egress IP changes, a fresh scan runs automatically; repeated hook runs on the same IP reuse cached purity scores.
 - **Read-Only Minimal Probes**: Sends no credentials, API keys, or prompts—only unauthenticated HTTP reachability and Cloudflare trace checks. `--link` tokens expire automatically after 2 minutes.
 - **Network-Layer Boundary**: Reports reflect IP/ASN reputation, PTR, and network reachability signals only. Account history, billing status, and platform usage compliance are independent and cannot be inferred from IP score alone.
-- **Attribution**: Powered by [ipqc.cc](https://ipqc.cc/) ([open methodology](https://ipqc.cc/methodology)), which includes DB-IP Lite geolocation data licensed under CC BY 4.0.
+- **Attribution**: Powered by [ipqc.cc/en](https://ipqc.cc/en) ([open methodology](https://ipqc.cc/methodology)), which includes DB-IP Lite geolocation data licensed under CC BY 4.0.
 
 ---
 
